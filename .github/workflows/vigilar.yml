@@ -1,0 +1,48 @@
+# Vigila desde fuera que la app del club responda. Si falla, la ejecución queda en rojo y GitHub
+# manda un correo a la cuenta dueña. No usa secretos ni datos: solo mira tres direcciones públicas.
+name: La app responde
+on:
+  schedule:
+    - cron: '7-59/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      probar_aviso:
+        description: Falla a propósito, para probar que llega el correo
+        type: boolean
+        default: false
+permissions:
+  actions: write
+concurrency:
+  group: vigilar
+jobs:
+  vigilar:
+    name: La app del club responde
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Mirar la app
+        env:
+          PROBAR: ${{ inputs.probar_aviso }}
+        run: |
+          base=https://app.ancestralesmg.cl
+          rutas="/login /v1/health"
+          if [ "$PROBAR" = "true" ]; then rutas="$rutas /v1/prueba-del-aviso"; fi
+          # Tres intentos, uno por minuto: un corte breve de un despliegue no avisa.
+          for intento in 1 2 3; do
+            malas=""
+            for r in $rutas; do
+              codigo=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$base$r" || true)
+              echo "intento $intento · $r → $codigo"
+              [ "$codigo" = "200" ] || malas="$malas $r($codigo)"
+            done
+            [ -z "$malas" ] && exit 0
+            [ "$intento" = 3 ] || sleep 60
+          done
+          echo "::error title=Ancestrales no responde::Fallan:$malas"
+          exit 1
+      - name: Seguir programado
+        # GitHub apaga las tareas programadas tras 60 días sin cambios en el repo; esto lo evita.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/vigilar.yml/enable"
